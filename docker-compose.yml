@@ -1,0 +1,85 @@
+version: '3.8'
+
+services:
+  # 1. PostgreSQL Database (Master Records & pgvector)
+  postgres:
+    image: pgvector/pgvector:pg18
+    container_name: convocation-db
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: 051212890069
+      POSTGRES_DB: convocation_db
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+
+  # 2. Redis Message Broker (Event Messaging)
+  redis:
+    image: redis:7-alpine
+    container_name: convocation-redis
+    ports:
+      - "6379:6379"
+
+  # 3. Spring Boot Backend (Master Orchestrator)
+  backend:
+    build: 
+      context: ./backend
+    container_name: convocation-spring-boot
+    ports:
+      - "8080:8080"
+    depends_on:
+      - postgres
+      - redis
+    volumes:
+      - ./storage:/storage
+    environment:
+      - SPRING_DATASOURCE_URL=jdbc:postgresql://postgres:5432/convocation_db
+      - SPRING_DATASOURCE_USERNAME=postgres
+      - SPRING_DATASOURCE_PASSWORD=051212890069
+      - SPRING_REDIS_HOST=redis
+      - SPRING_REDIS_PORT=6379
+      - VISION_SERVICE_URL=http://vision-worker:8000
+      - APP_STORAGE_DIR=/storage
+
+  # 4. Python Vision Worker (Data Plane / FastAPI)
+  vision-worker:
+    build:
+      context: ./vision
+    container_name: convocation-vision
+    ports:
+      - "8000:8000"
+    depends_on:
+      - backend
+      - redis
+    volumes:
+      - ./vision:/app
+    environment:
+      - REDIS_HOST=redis
+      - REDIS_PORT=6379
+      - BACKEND_URL=http://backend:8080
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    command: uvicorn main:app --host 0.0.0.0 --port 8000 --reload
+
+  frontend:
+    build:
+      context: ./frontend
+    container_name: convocation-frontend
+    volumes:
+      - ./frontend:/app
+      - /app/node_modules
+    ports:
+      - "5173:5173"
+    depends_on:
+      - backend
+    environment:
+      - CHOKIDAR_USEPOLLING=true
+
+volumes:
+  postgres_data:

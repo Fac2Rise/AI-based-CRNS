@@ -1,0 +1,28 @@
+# General
+.DS_Store
+.env
+
+# Python (Computer Vision Worker)
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+pip-log.txt
+
+# Java / Spring Boot (Control Plane)
+target/
+!.mvn/wrapper/maven-wrapper.jar
+log/
+*.class
+
+# Node.js / React (Operator Dashboard)
+node_modules/
+.next/
+out/
+build/
+npm-debug.log
+
+# Uploaded photo storage
+storage/*
+!storage/.gitkeep
