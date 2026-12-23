@@ -1,6 +1,7 @@
 # General
 .DS_Store
 .env
+.agents
 
 # Python (Computer Vision Worker)
 __pycache__/
