@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useState } from "react"
+import { useRef, useState } from "react"
 import axios from "axios"
+import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { AppSidebar } from "@/components/app-sidebar"
 import { SiteHeader } from "@/components/site-header"
 import { Badge } from "@/components/ui/badge"
@@ -14,7 +15,14 @@ import {
   TableRow,
 } from "@/components/ui/table"
 import UploadPhoto from "@/components/ui/uploadPhoto"
+import {
+  UploadValidationErrorModal,
+  buildUploadValidationReport,
+  type RawUploadErrorPayload,
+  type UploadValidationReport,
+} from "@/components/upload-validation-error-modal"
 import { api } from "@/lib/api"
+import { queryKeys } from "@/lib/query-client"
 
 type UploadStatus = "Completed" | "Processing" | "Failed"
 
@@ -78,6 +86,42 @@ function formatUploadDate(uploadDate: string | number[] | null | undefined): str
   }).format(date)
 
   return `${datePart} • ${timePart}`
+}
+
+function formatUploadedAtForModal(
+  uploadDate: string | number[] | Date | null | undefined
+): string {
+  let date: Date | null = null
+  if (uploadDate instanceof Date) {
+    date = uploadDate
+  } else if (Array.isArray(uploadDate) && uploadDate.length >= 3) {
+    const [year, month, day, hour = 0, minute = 0, second = 0] = uploadDate
+    date = new Date(year, month - 1, day, hour, minute, second)
+  } else if (typeof uploadDate === "string") {
+    const parsed = new Date(uploadDate)
+    if (!Number.isNaN(parsed.getTime())) {
+      date = parsed
+    } else {
+      return uploadDate
+    }
+  }
+
+  if (!date || Number.isNaN(date.getTime())) {
+    date = new Date()
+  }
+
+  const datePart = new Intl.DateTimeFormat("en-US", {
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+  }).format(date)
+  const timePart = new Intl.DateTimeFormat("en-US", {
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: true,
+  }).format(date)
+
+  return `${datePart} at ${timePart}`
 }
 
 function extractFileName(contentDisposition: string | undefined, fallback: string) {
@@ -154,59 +198,58 @@ function DownloadFileButton({
   )
 }
 
-async function fetchStudentFiles(): Promise<StudentFileRecord[]> {
-  const result = await api.get<StudentFileRecord[]>("/api/file")
+const EMPTY_FILES: StudentFileRecord[] = []
+
+async function fetchStudentFiles(
+  signal?: AbortSignal
+): Promise<StudentFileRecord[]> {
+  const result = await api.get<StudentFileRecord[]>("/api/file", { signal })
   return Array.isArray(result.data) ? result.data : []
 }
 
 export default function AdminDashboard() {
+    const queryClient = useQueryClient()
+    const uploadSectionRef = useRef<HTMLDivElement | null>(null)
     const [uploadedFile, setUploadedFile] = useState<File | null>(null)
     const [isUploading, setIsUploading] = useState(false)
     const [uploadResetKey, setUploadResetKey] = useState(0)
-    const [studentFiles, setStudentFiles] = useState<StudentFileRecord[]>([])
-    const [isLoadingFiles, setIsLoadingFiles] = useState(true)
-    const [loadError, setLoadError] = useState<string | null>(null)
+    const [validationReport, setValidationReport] =
+        useState<UploadValidationReport | null>(null)
+    const [isValidationModalOpen, setIsValidationModalOpen] = useState(false)
+    const {
+        data: studentFiles = EMPTY_FILES,
+        isPending: isLoadingFiles,
+        error: filesError,
+        refetch: refetchStudentFiles,
+    } = useQuery({
+        queryKey: queryKeys.studentFiles,
+        queryFn: ({ signal }) => fetchStudentFiles(signal),
+    })
+    const loadError = filesError ? "Failed to load recent file uploads." : null
 
-    const loadStudentFiles = useCallback(async () => {
-        setIsLoadingFiles(true)
-        setLoadError(null)
-        try {
-            const files = await fetchStudentFiles()
-            setStudentFiles(files)
-        } catch (error) {
-            console.error("Error loading student files:", error)
-            setLoadError("Failed to load recent file uploads.")
-        } finally {
-            setIsLoadingFiles(false)
-        }
-    }, [])
+    const handleOpenFailedUploadReport = (upload: StudentFileRecord) => {
+        const report = buildUploadValidationReport({
+            fileName: upload.fileName,
+            fileSize: formatFileSize(upload.fileSize),
+            uploadedAt: formatUploadedAtForModal(upload.uploadDate),
+            payload: {
+                errorMessage: upload.errorMessage,
+                recordsProcessed: upload.recordsProcessed ?? 0,
+            },
+        })
+        setValidationReport(report)
+        setIsValidationModalOpen(true)
+    }
 
-    useEffect(() => {
-        let cancelled = false
-
-        fetchStudentFiles()
-            .then((files) => {
-                if (!cancelled) {
-                    setStudentFiles(files)
-                    setLoadError(null)
-                }
-            })
-            .catch((error) => {
-                console.error("Error loading student files:", error)
-                if (!cancelled) {
-                    setLoadError("Failed to load recent file uploads.")
-                }
-            })
-            .finally(() => {
-                if (!cancelled) {
-                    setIsLoadingFiles(false)
-                }
-            })
-
-        return () => {
-            cancelled = true
-        }
-    }, [])
+    const handleReuploadFixedFile = () => {
+        setIsValidationModalOpen(false)
+        setUploadedFile(null)
+        setUploadResetKey((prev) => prev + 1)
+        uploadSectionRef.current?.scrollIntoView({
+            behavior: "smooth",
+            block: "center",
+        })
+    }
 
     const handleSubmit = async () => {
         if (!uploadedFile) {
@@ -220,10 +263,36 @@ export default function AdminDashboard() {
             const formData = new FormData()
             formData.append("file", uploadedFile)
 
-            const response = await api.post<{
-                recordsProcessed?: number
-                errorMessage?: string
-            }>("/api/file/upload-file", formData)
+            const response = await api.post<
+                RawUploadErrorPayload & {
+                    status?: string
+                }
+            >("/api/file/upload-file", formData)
+
+            if (
+                response.data?.status === "Failed" ||
+                (Array.isArray(response.data?.errors) &&
+                    response.data.errors.length > 0) ||
+                (Array.isArray(response.data?.validationErrors) &&
+                    response.data.validationErrors.length > 0)
+            ) {
+                const report = buildUploadValidationReport({
+                    fileName: response.data?.fileName || uploadedFile.name,
+                    fileSize: formatFileSize(
+                        response.data?.fileSize ?? uploadedFile.size
+                    ),
+                    uploadedAt: formatUploadedAtForModal(
+                        response.data?.uploadDate ?? new Date()
+                    ),
+                    payload: response.data,
+                })
+                setValidationReport(report)
+                setIsValidationModalOpen(true)
+                void queryClient.invalidateQueries({
+                    queryKey: queryKeys.studentFiles,
+                })
+                return
+            }
 
             const recordsProcessed = response.data?.recordsProcessed
             alert(
@@ -233,18 +302,41 @@ export default function AdminDashboard() {
             )
             setUploadedFile(null)
             setUploadResetKey((prev) => prev + 1)
-            await loadStudentFiles()
+            await Promise.all([
+                queryClient.invalidateQueries({ queryKey: queryKeys.studentFiles }),
+                queryClient.invalidateQueries({ queryKey: queryKeys.students }),
+            ])
         } catch (error) {
             console.error("Failed to upload file:", error)
-            const message = axios.isAxiosError(error)
-                ? (error.response?.data as { errorMessage?: string; message?: string } | undefined)
-                      ?.errorMessage ||
-                  (error.response?.data as { errorMessage?: string; message?: string } | undefined)
-                      ?.message
+            const rawPayload = axios.isAxiosError(error)
+                ? (error.response?.data as RawUploadErrorPayload | string | undefined)
                 : undefined
-            alert(message || "Failed to upload file. Please try again.")
+            const payloadObject: RawUploadErrorPayload | null =
+                typeof rawPayload === "string"
+                    ? { errorMessage: rawPayload }
+                    : rawPayload && typeof rawPayload === "object"
+                      ? rawPayload
+                      : null
+
+            const report = buildUploadValidationReport({
+                fileName: payloadObject?.fileName || uploadedFile.name,
+                fileSize: formatFileSize(
+                    payloadObject?.fileSize ?? uploadedFile.size
+                ),
+                uploadedAt: formatUploadedAtForModal(
+                    payloadObject?.uploadDate ?? new Date()
+                ),
+                payload: payloadObject,
+                fallbackMessage:
+                    error instanceof Error
+                        ? error.message
+                        : "Failed to upload file. Please try again.",
+            })
+            setValidationReport(report)
+            setIsValidationModalOpen(true)
+
             if (axios.isAxiosError(error) && error.response?.status === 400) {
-                void loadStudentFiles()
+                void queryClient.invalidateQueries({ queryKey: queryKeys.studentFiles })
             }
         } finally {
             setIsUploading(false)
@@ -273,7 +365,10 @@ export default function AdminDashboard() {
             </div>
 
             <div className="shrink-0 w-full flex flex-col lg:flex-row gap-6">
-                <div className="flex-1 lg:flex-[3] w-full min-w-0 rounded-xl border bg-card p-5 sm:p-6 flex flex-col shadow-xs min-h-0 gap-4">
+                <div
+                    ref={uploadSectionRef}
+                    className="flex-1 lg:flex-[3] w-full min-w-0 rounded-xl border bg-card p-5 sm:p-6 flex flex-col shadow-xs min-h-0 gap-4"
+                >
                     <div>
                         <h2 className="text-lg font-semibold">Upload Files</h2>
                     </div>
@@ -351,7 +446,7 @@ export default function AdminDashboard() {
                                         Loading recent file uploads...
                                     </TableCell>
                                 </TableRow>
-                            ) : loadError ? (
+                            ) : loadError && studentFiles.length === 0 ? (
                                 <TableRow>
                                     <TableCell
                                         colSpan={5}
@@ -360,7 +455,7 @@ export default function AdminDashboard() {
                                         <span>{loadError}</span>
                                         <button
                                             type="button"
-                                            onClick={() => void loadStudentFiles()}
+                                            onClick={() => void refetchStudentFiles()}
                                             className="ml-2 text-[#6255D9] hover:underline cursor-pointer"
                                         >
                                             Retry
@@ -400,11 +495,24 @@ export default function AdminDashboard() {
                                             {formatUploadDate(upload.uploadDate)}
                                         </TableCell>
                                         <TableCell className="px-4 py-3 text-right">
-                                            <DownloadFileButton
-                                                endpoint={`/api/file/${upload.id}/download`}
-                                                fileName={upload.fileName}
-                                                label="Download"
-                                            />
+                                            <div className="inline-flex items-center justify-end gap-3">
+                                                {upload.status === "Failed" && (
+                                                    <button
+                                                        type="button"
+                                                        onClick={() =>
+                                                            handleOpenFailedUploadReport(upload)
+                                                        }
+                                                        className="text-sm font-medium text-[#B43C2F] hover:underline cursor-pointer"
+                                                    >
+                                                        View errors
+                                                    </button>
+                                                )}
+                                                <DownloadFileButton
+                                                    endpoint={`/api/file/${upload.id}/download`}
+                                                    fileName={upload.fileName}
+                                                    label="Download"
+                                                />
+                                            </div>
                                         </TableCell>
                                     </TableRow>
                                 ))
@@ -414,6 +522,13 @@ export default function AdminDashboard() {
                 </div>
             </div>
         </main>
+
+        <UploadValidationErrorModal
+            open={isValidationModalOpen}
+            report={validationReport}
+            onOpenChange={setIsValidationModalOpen}
+            onReupload={handleReuploadFixedFile}
+        />
       </SidebarInset>
     </SidebarProvider>
   )

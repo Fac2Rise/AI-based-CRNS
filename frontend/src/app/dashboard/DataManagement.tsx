@@ -1,15 +1,23 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react"
 import axios from "axios"
+import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { HugeiconsIcon } from "@hugeicons/react"
 import {
   Add01Icon,
   AlertCircleIcon,
+  ArrowLeft01Icon,
+  ArrowLeftDoubleIcon,
+  ArrowRight01Icon,
+  ArrowRightDoubleIcon,
   Camera01Icon,
   Cancel01Icon,
   CheckmarkCircle02Icon,
   Delete02Icon,
   Edit02Icon,
   MoreHorizontalIcon,
+  RefreshIcon,
+  Search01Icon,
+  SparklesIcon,
 } from "@hugeicons/core-free-icons"
 
 import { AppSidebar } from "@/components/app-sidebar"
@@ -30,6 +38,8 @@ import {
   SelectContent,
   SelectGroup,
   SelectItem,
+  SelectLabel,
+  SelectSeparator,
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select"
@@ -51,6 +61,19 @@ import {
   TableRow,
 } from "@/components/ui/table"
 import { api } from "@/lib/api"
+import {
+  extractPhoneticError,
+  generatePhonetic,
+  splitPhoneticSegments,
+} from "@/lib/phonetics"
+import { queryKeys } from "@/lib/query-client"
+import {
+  PROGRAMME_LEVELS,
+  UMT_FACULTIES,
+  getFacultyForProgramme,
+  getProgrammesForFaculty,
+  isOfficialUmtFaculty,
+} from "@/lib/umt-programs"
 import { cn } from "@/lib/utils"
 
 type IntakeReadiness = "Ready" | "In Progress" | "Needs Review" | "Not Started"
@@ -65,6 +88,8 @@ interface StudentIntakeRecord {
   lastUpload: string | number[] | null
   hasReferencePhotos: boolean
   hasPronunciation: boolean
+  phoneticSpelling: string
+  phoneticOptions: string[]
 }
 
 interface RawStudentIntakeRecord {
@@ -77,17 +102,11 @@ interface RawStudentIntakeRecord {
   lastUpload?: string | number[] | null
   hasReferencePhotos?: boolean
   hasPronunciation?: boolean
+  phoneticSpelling?: string | null
+  phoneticOptions?: string[] | null
 }
 
-const FACULTIES = [
-  "Faculty of Computer Science and Mathematics (FSKM)",
-  "Faculty of Science and Marine Environment (FSSM)",
-  "Faculty of Fisheries Sciences and Aquaculture (FSPA)",
-  "Faculty of Business, Economics and Social Development (FPEPS)",
-  "Faculty of Ocean Engineering Technology (FTKK)",
-  "Faculty of Maritime Studies (FPM)",
-  "Faculty of Food Sciences and Agrotechnology (FSMA)",
-] as const
+const FACULTIES = UMT_FACULTIES
 
 const READINESS_STATUSES: readonly IntakeReadiness[] = [
   "Ready",
@@ -149,11 +168,21 @@ function normalizeStudentRecord(raw: RawStudentIntakeRecord): StudentIntakeRecor
     lastUpload: raw.lastUpload ?? null,
     hasReferencePhotos: Boolean(raw.hasReferencePhotos),
     hasPronunciation: Boolean(raw.hasPronunciation),
+    phoneticSpelling: raw.phoneticSpelling?.trim() || "",
+    phoneticOptions: Array.isArray(raw.phoneticOptions)
+      ? raw.phoneticOptions.map((item) => item.trim()).filter(Boolean)
+      : [],
   }
 }
 
-async function fetchStudentRecords(): Promise<StudentIntakeRecord[]> {
-  const response = await api.get<RawStudentIntakeRecord[]>("/api/students")
+const EMPTY_RECORDS: StudentIntakeRecord[] = []
+
+async function fetchStudentRecords(
+  signal?: AbortSignal
+): Promise<StudentIntakeRecord[]> {
+  const response = await api.get<RawStudentIntakeRecord[]>("/api/students", {
+    signal,
+  })
   return Array.isArray(response.data)
     ? response.data.map(normalizeStudentRecord)
     : []
@@ -210,6 +239,8 @@ interface EditStudentFormState {
   programme: string
   faculty: string
   intakeReadiness: IntakeReadiness
+  phoneticSpelling: string
+  phoneticOptions: string[]
 }
 
 const READINESS_SELECT_ITEMS = READINESS_STATUSES.map((status) => ({
@@ -218,6 +249,29 @@ const READINESS_SELECT_ITEMS = READINESS_STATUSES.map((status) => ({
 }))
 
 const MAX_PHOTO_SIZE_BYTES = 10 * 1024 * 1024
+const STUDENTS_PER_PAGE = 30
+
+function getPaginationNumbers(
+  currentPage: number,
+  totalPages: number
+): (number | "ellipsis")[] {
+  if (totalPages <= 7) {
+    return Array.from({ length: totalPages }, (_, index) => index + 1)
+  }
+
+  const pages: (number | "ellipsis")[] = [1]
+  const start = Math.max(2, currentPage - 1)
+  const end = Math.min(totalPages - 1, currentPage + 1)
+
+  if (start > 2) pages.push("ellipsis")
+  for (let page = start; page <= end; page++) {
+    pages.push(page)
+  }
+  if (end < totalPages - 1) pages.push("ellipsis")
+  pages.push(totalPages)
+
+  return pages
+}
 
 function isValidJpgOrPng(file: File): boolean {
   const lowerName = file.name.toLowerCase()
@@ -241,12 +295,25 @@ function toEditableField(value: string): string {
 }
 
 export default function DataManagement() {
-  const [records, setRecords] = useState<StudentIntakeRecord[]>([])
-  const [isLoading, setIsLoading] = useState<boolean>(true)
-  const [loadError, setLoadError] = useState<string | null>(null)
+  const queryClient = useQueryClient()
+  const {
+    data: records = EMPTY_RECORDS,
+    isPending,
+    isFetching,
+    error: queryError,
+    refetch,
+  } = useQuery({
+    queryKey: queryKeys.students,
+    queryFn: ({ signal }) => fetchStudentRecords(signal),
+  })
+  const loadError = queryError
+    ? getApiErrorMessage(queryError, "Failed to load student records.")
+    : null
   const [mutatingId, setMutatingId] = useState<string | null>(null)
+  const [searchQuery, setSearchQuery] = useState<string>("")
   const [selectedFaculty, setSelectedFaculty] = useState<string>("all")
   const [selectedReadiness, setSelectedReadiness] = useState<string>("all")
+  const [currentPage, setCurrentPage] = useState<number>(1)
   const [activeRecord, setActiveRecord] = useState<StudentIntakeRecord | null>(
     null
   )
@@ -257,7 +324,11 @@ export default function DataManagement() {
     programme: "",
     faculty: "",
     intakeReadiness: "Not Started",
+    phoneticSpelling: "",
+    phoneticOptions: [],
   })
+  const [isGeneratingPhonetic, setIsGeneratingPhonetic] =
+    useState<boolean>(false)
   const [saveError, setSaveError] = useState<string | null>(null)
   const [addPhoto, setAddPhoto] = useState<File | null>(null)
   const [addPhotoPreview, setAddPhotoPreview] = useState<string | null>(null)
@@ -317,51 +388,6 @@ export default function DataManagement() {
     }
   }, [])
 
-  const loadRecords = useCallback(async () => {
-    setIsLoading(true)
-    setLoadError(null)
-    try {
-      const fetched = await fetchStudentRecords()
-      setRecords(fetched)
-    } catch (error) {
-      console.error("Failed to load student records:", error)
-      setLoadError(
-        getApiErrorMessage(error, "Failed to load student records.")
-      )
-    } finally {
-      setIsLoading(false)
-    }
-  }, [])
-
-  useEffect(() => {
-    let cancelled = false
-
-    fetchStudentRecords()
-      .then((fetched) => {
-        if (!cancelled) {
-          setRecords(fetched)
-          setLoadError(null)
-        }
-      })
-      .catch((error) => {
-        console.error("Failed to load student records:", error)
-        if (!cancelled) {
-          setLoadError(
-            getApiErrorMessage(error, "Failed to load student records.")
-          )
-        }
-      })
-      .finally(() => {
-        if (!cancelled) {
-          setIsLoading(false)
-        }
-      })
-
-    return () => {
-      cancelled = true
-    }
-  }, [])
-
   const facultyFilterItems = useMemo(() => {
     const known = new Set<string>(FACULTIES)
     const extra: string[] = []
@@ -398,6 +424,41 @@ export default function DataManagement() {
     }))
   }, [records, editForm.faculty])
 
+  const editProgrammeGroups = useMemo(() => {
+    const scopedProgrammes = getProgrammesForFaculty(editForm.faculty)
+    const groups: { label: string; items: { label: string; value: string }[] }[] =
+      []
+    const includedNames = new Set<string>()
+
+    for (const level of PROGRAMME_LEVELS) {
+      const levelItems = scopedProgrammes
+        .filter((program) => program.level === level)
+        .map((program) => {
+          includedNames.add(program.name)
+          return { label: program.name, value: program.name }
+        })
+
+      if (levelItems.length > 0) {
+        groups.push({ label: level, items: levelItems })
+      }
+    }
+
+    const currentProgramme = editForm.programme.trim()
+    if (currentProgramme && !includedNames.has(currentProgramme)) {
+      groups.push({
+        label: "Current / Other",
+        items: [{ label: currentProgramme, value: currentProgramme }],
+      })
+    }
+
+    return groups
+  }, [editForm.faculty, editForm.programme])
+
+  const editProgrammeItems = useMemo(
+    () => editProgrammeGroups.flatMap((group) => group.items),
+    [editProgrammeGroups]
+  )
+
   const openAddDrawer = () => {
     setActiveRecord(null)
     setIsAddOpen(true)
@@ -407,6 +468,8 @@ export default function DataManagement() {
       programme: "",
       faculty: "",
       intakeReadiness: "Not Started",
+      phoneticSpelling: "",
+      phoneticOptions: [],
     })
     clearAddPhoto()
     setSaveError(null)
@@ -422,6 +485,8 @@ export default function DataManagement() {
       programme: toEditableField(record.programme),
       faculty: toEditableField(record.faculty),
       intakeReadiness: record.intakeReadiness,
+      phoneticSpelling: record.phoneticSpelling || "",
+      phoneticOptions: record.phoneticOptions || [],
     })
     clearAddPhoto()
     setSaveError(null)
@@ -453,9 +518,43 @@ export default function DataManagement() {
         toEditableField(activeRecord.programme).trim() ||
       editForm.faculty.trim() !==
         toEditableField(activeRecord.faculty).trim() ||
-      editForm.intakeReadiness !== activeRecord.intakeReadiness
+      editForm.intakeReadiness !== activeRecord.intakeReadiness ||
+      editForm.phoneticSpelling.trim() !==
+        (activeRecord.phoneticSpelling || "").trim()
     )
   }, [activeRecord, editForm])
+
+  const handleAutoGeneratePhonetic = async () => {
+    const trimmedName = editForm.studentName.trim()
+    if (!trimmedName) {
+      setSaveError("Enter the graduate name first before generating phonetics.")
+      return
+    }
+    setIsGeneratingPhonetic(true)
+    setSaveError(null)
+    try {
+      const result = await generatePhonetic(trimmedName)
+      const options = Array.isArray(result.phoneticOptions)
+        ? result.phoneticOptions.filter(Boolean)
+        : result.phoneticSpelling
+          ? [result.phoneticSpelling]
+          : []
+      setEditForm((prev) => ({
+        ...prev,
+        phoneticSpelling: options[0] || result.phoneticSpelling || "",
+        phoneticOptions: options,
+      }))
+    } catch (error) {
+      setSaveError(
+        extractPhoneticError(
+          error,
+          "Failed to generate phonetic spellings. Make sure Ollama is running."
+        )
+      )
+    } finally {
+      setIsGeneratingPhonetic(false)
+    }
+  }
 
   const handleSaveRecord = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault()
@@ -465,6 +564,7 @@ export default function DataManagement() {
     const trimmedMatric = editForm.matricNumber.trim()
     const trimmedProgramme = editForm.programme.trim()
     const trimmedFaculty = editForm.faculty.trim()
+    const trimmedPhonetic = editForm.phoneticSpelling.trim()
 
     if (!trimmedName || !trimmedMatric) {
       setSaveError("Student name and matric number are required.")
@@ -477,6 +577,11 @@ export default function DataManagement() {
       programme: trimmedProgramme,
       faculty: trimmedFaculty,
       intakeReadiness: editForm.intakeReadiness,
+      phoneticSpelling: trimmedPhonetic,
+      phoneticOptions:
+        editForm.phoneticOptions.length > 0
+          ? editForm.phoneticOptions
+          : undefined,
     }
 
     if (isAddOpen) {
@@ -491,6 +596,9 @@ export default function DataManagement() {
           formData.append("programme", trimmedProgramme)
           formData.append("faculty", trimmedFaculty)
           formData.append("intakeReadiness", editForm.intakeReadiness)
+          if (trimmedPhonetic) {
+            formData.append("phoneticSpelling", trimmedPhonetic)
+          }
           formData.append("file", addPhoto)
           response = await api.post<RawStudentIntakeRecord>(
             "/api/students",
@@ -503,7 +611,12 @@ export default function DataManagement() {
           )
         }
         const created = normalizeStudentRecord(response.data)
-        setRecords((prev) => [created, ...prev])
+        await queryClient.cancelQueries({ queryKey: queryKeys.students })
+        queryClient.setQueryData<StudentIntakeRecord[]>(
+          queryKeys.students,
+          (prev = EMPTY_RECORDS) => [created, ...prev]
+        )
+        setCurrentPage(1)
         closeEditDrawer()
       } catch (error) {
         console.error("Failed to create student record:", error)
@@ -531,7 +644,8 @@ export default function DataManagement() {
         ).trim() ||
       trimmedMatric !== toEditableField(activeRecord.matricNumber).trim() ||
       trimmedProgramme !== toEditableField(activeRecord.programme).trim() ||
-      trimmedFaculty !== toEditableField(activeRecord.faculty).trim()
+      trimmedFaculty !== toEditableField(activeRecord.faculty).trim() ||
+      trimmedPhonetic !== (activeRecord.phoneticSpelling || "").trim()
 
     setMutatingId(id)
     setSaveError(null)
@@ -561,8 +675,11 @@ export default function DataManagement() {
         }
       }
 
-      setRecords((prev) =>
-        prev.map((record) => (record.id === id ? updated : record))
+      await queryClient.cancelQueries({ queryKey: queryKeys.students })
+      queryClient.setQueryData<StudentIntakeRecord[]>(
+        queryKeys.students,
+        (prev = EMPTY_RECORDS) =>
+          prev.map((record) => (record.id === id ? updated : record))
       )
       closeEditDrawer()
     } catch (error) {
@@ -579,22 +696,61 @@ export default function DataManagement() {
   }
 
   const hasActiveFilters =
-    selectedFaculty !== "all" || selectedReadiness !== "all"
+    searchQuery.trim() !== "" ||
+    selectedFaculty !== "all" ||
+    selectedReadiness !== "all"
 
   const filteredRecords = useMemo(() => {
+    const normalizedQuery = searchQuery.trim().toLowerCase()
     return records.filter((record) => {
+      const matchesSearch =
+        !normalizedQuery ||
+        record.studentName.toLowerCase().includes(normalizedQuery) ||
+        record.matricNumber.toLowerCase().includes(normalizedQuery) ||
+        record.programme.toLowerCase().includes(normalizedQuery) ||
+        record.faculty.toLowerCase().includes(normalizedQuery) ||
+        record.phoneticSpelling.toLowerCase().includes(normalizedQuery)
       const matchesFaculty =
         selectedFaculty === "all" || record.faculty === selectedFaculty
       const matchesReadiness =
         selectedReadiness === "all" ||
         record.intakeReadiness === selectedReadiness
-      return matchesFaculty && matchesReadiness
+      return matchesSearch && matchesFaculty && matchesReadiness
     })
-  }, [records, selectedFaculty, selectedReadiness])
+  }, [records, searchQuery, selectedFaculty, selectedReadiness])
+
+  const totalPages = Math.max(
+    1,
+    Math.ceil(filteredRecords.length / STUDENTS_PER_PAGE)
+  )
+  const safePage = Math.min(currentPage, totalPages)
+  const pageStartIndex = (safePage - 1) * STUDENTS_PER_PAGE
+
+  const paginatedRecords = useMemo(
+    () =>
+      filteredRecords.slice(
+        pageStartIndex,
+        pageStartIndex + STUDENTS_PER_PAGE
+      ),
+    [filteredRecords, pageStartIndex]
+  )
+
+  const pageNumbers = useMemo(
+    () => getPaginationNumbers(safePage, totalPages),
+    [safePage, totalPages]
+  )
+
+  const rangeStart = filteredRecords.length === 0 ? 0 : pageStartIndex + 1
+  const rangeEnd = Math.min(
+    pageStartIndex + STUDENTS_PER_PAGE,
+    filteredRecords.length
+  )
 
   const handleResetFilters = () => {
+    setSearchQuery("")
     setSelectedFaculty("all")
     setSelectedReadiness("all")
+    setCurrentPage(1)
   }
 
   const handleUpdateReadiness = async (
@@ -609,8 +765,11 @@ export default function DataManagement() {
         { intakeReadiness: nextStatus }
       )
       const updated = normalizeStudentRecord(response.data)
-      setRecords((prev) =>
-        prev.map((record) => (record.id === id ? updated : record))
+      await queryClient.cancelQueries({ queryKey: queryKeys.students })
+      queryClient.setQueryData<StudentIntakeRecord[]>(
+        queryKeys.students,
+        (prev = EMPTY_RECORDS) =>
+          prev.map((record) => (record.id === id ? updated : record))
       )
       setActiveRecord((prev) => (prev && prev.id === id ? updated : prev))
     } catch (error) {
@@ -631,7 +790,11 @@ export default function DataManagement() {
     setMutatingId(id)
     try {
       await api.delete(`/api/students/${id}`)
-      setRecords((prev) => prev.filter((record) => record.id !== id))
+      await queryClient.cancelQueries({ queryKey: queryKeys.students })
+      queryClient.setQueryData<StudentIntakeRecord[]>(
+        queryKeys.students,
+        (prev = EMPTY_RECORDS) => prev.filter((record) => record.id !== id)
+      )
       setActiveRecord((prev) => (prev && prev.id === id ? null : prev))
     } catch (error) {
       console.error("Failed to remove student record:", error)
@@ -680,32 +843,96 @@ export default function DataManagement() {
                     </p>
                   </div>
 
-                  {/* Top right record count */}
-                  <div
-                    aria-live="polite"
-                    className="shrink-0 rounded-full border bg-muted/40 px-3 py-1 text-xs font-medium text-muted-foreground tabular-nums"
-                  >
-                    {hasActiveFilters ? (
-                      <>
-                        <span className="font-semibold text-foreground">
-                          {filteredRecords.length}
-                        </span>{" "}
-                        of {records.length}{" "}
-                        {records.length === 1 ? "record" : "records"}
-                      </>
-                    ) : (
-                      <>
-                        <span className="font-semibold text-foreground">
-                          {records.length}
-                        </span>{" "}
-                        {records.length === 1 ? "record" : "records"}
-                      </>
-                    )}
+                  {/* Top right refresh + record count */}
+                  <div className="flex items-center gap-2 shrink-0">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={isFetching}
+                      onClick={() => void refetch()}
+                      className="h-8 gap-1.5 px-2.5 text-xs font-medium cursor-pointer"
+                    >
+                      <HugeiconsIcon
+                        icon={RefreshIcon}
+                        size={14}
+                        strokeWidth={2}
+                        className={cn(isFetching && !isPending && "animate-spin")}
+                      />
+                      {isFetching && !isPending ? "Refreshing..." : "Refresh"}
+                    </Button>
+
+                    <div
+                      aria-live="polite"
+                      className="shrink-0 rounded-full border bg-muted/40 px-3 py-1 text-xs font-medium text-muted-foreground tabular-nums"
+                    >
+                      {hasActiveFilters ? (
+                        <>
+                          <span className="font-semibold text-foreground">
+                            {filteredRecords.length}
+                          </span>{" "}
+                          of {records.length}{" "}
+                          {records.length === 1 ? "record" : "records"}
+                        </>
+                      ) : (
+                        <>
+                          <span className="font-semibold text-foreground">
+                            {records.length}
+                          </span>{" "}
+                          {records.length === 1 ? "record" : "records"}
+                        </>
+                      )}
+                    </div>
                   </div>
                 </div>
 
-                {/* Filter dropdowns + Add Student action */}
+                {/* Search + Filter dropdowns + Add Student action */}
                 <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-end gap-3">
+                  <div className="flex flex-col gap-1.5 w-full sm:w-64 lg:w-72">
+                    <Label
+                      htmlFor="student-search"
+                      className="text-xs font-medium text-muted-foreground"
+                    >
+                      Search
+                    </Label>
+                    <div className="relative">
+                      <HugeiconsIcon
+                        icon={Search01Icon}
+                        size={15}
+                        strokeWidth={2}
+                        className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground"
+                      />
+                      <Input
+                        id="student-search"
+                        type="text"
+                        value={searchQuery}
+                        onChange={(event) => {
+                          setSearchQuery(event.target.value)
+                          setCurrentPage(1)
+                        }}
+                        placeholder="Search name, matric, programme..."
+                        className="h-9 bg-background pl-9 pr-8 text-sm"
+                      />
+                      {searchQuery && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSearchQuery("")
+                            setCurrentPage(1)
+                          }}
+                          aria-label="Clear search"
+                          className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
+                        >
+                          <HugeiconsIcon
+                            icon={Cancel01Icon}
+                            size={14}
+                            strokeWidth={2}
+                          />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
                   <div className="flex flex-col gap-1.5 w-full sm:w-80">
                     <Label
                       htmlFor="faculty-filter"
@@ -715,9 +942,10 @@ export default function DataManagement() {
                     </Label>
                     <Select
                       value={selectedFaculty}
-                      onValueChange={(value) =>
+                      onValueChange={(value) => {
                         setSelectedFaculty(value ?? "all")
-                      }
+                        setCurrentPage(1)
+                      }}
                       items={facultyFilterItems}
                     >
                       <SelectTrigger
@@ -755,9 +983,10 @@ export default function DataManagement() {
                     </Label>
                     <Select
                       value={selectedReadiness}
-                      onValueChange={(value) =>
+                      onValueChange={(value) => {
                         setSelectedReadiness(value ?? "all")
-                      }
+                        setCurrentPage(1)
+                      }}
                       items={READINESS_FILTER_ITEMS}
                     >
                       <SelectTrigger
@@ -811,12 +1040,37 @@ export default function DataManagement() {
                 </div>
               </div>
 
+              {/* Refresh error banner when displaying cached data */}
+              {loadError && records.length > 0 && (
+                <div
+                  role="alert"
+                  className="mx-5 sm:mx-6 mb-4 flex items-center justify-between gap-3 rounded-lg border border-destructive/30 bg-destructive/10 px-3.5 py-2 text-xs text-destructive"
+                >
+                  <span>
+                    Could not refresh records ({loadError}). Showing cached data.
+                  </span>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    disabled={isFetching}
+                    onClick={() => void refetch()}
+                    className="h-7 px-2 text-xs text-destructive hover:text-destructive cursor-pointer"
+                  >
+                    Retry
+                  </Button>
+                </div>
+              )}
+
               {/* Full-width table with gray header spanning the container */}
               <Table>
                 <TableHeader className="border-y border-border bg-[#F1F5F9] dark:bg-muted/60">
                   <TableRow className="border-b-0 bg-[#F1F5F9] hover:bg-[#F1F5F9] dark:bg-muted/60 dark:hover:bg-muted/60">
                     <TableHead className="h-11 pl-5 sm:pl-6 pr-4 text-xs font-medium text-[#475569] dark:text-muted-foreground">
                       Student Name
+                    </TableHead>
+                    <TableHead className="h-11 px-4 text-xs font-medium text-[#475569] dark:text-muted-foreground">
+                      Phonetic Spelling
                     </TableHead>
                     <TableHead className="h-11 px-4 text-xs font-medium text-[#475569] dark:text-muted-foreground">
                       Faculty
@@ -833,19 +1087,19 @@ export default function DataManagement() {
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {isLoading ? (
+                  {isPending ? (
                     <TableRow className="hover:bg-transparent">
                       <TableCell
-                        colSpan={5}
+                        colSpan={6}
                         className="px-5 sm:px-6 py-12 text-center text-sm text-muted-foreground"
                       >
                         Loading student records...
                       </TableCell>
                     </TableRow>
-                  ) : loadError ? (
+                  ) : loadError && records.length === 0 ? (
                     <TableRow className="hover:bg-transparent">
                       <TableCell
-                        colSpan={5}
+                        colSpan={6}
                         className="px-5 sm:px-6 py-12 text-center"
                       >
                         <div className="flex flex-col items-center gap-2">
@@ -856,7 +1110,7 @@ export default function DataManagement() {
                             type="button"
                             variant="outline"
                             size="lg"
-                            onClick={() => void loadRecords()}
+                            onClick={() => void refetch()}
                             className="mt-2 cursor-pointer"
                           >
                             Retry
@@ -867,7 +1121,7 @@ export default function DataManagement() {
                   ) : filteredRecords.length === 0 ? (
                     <TableRow className="hover:bg-transparent">
                       <TableCell
-                        colSpan={5}
+                        colSpan={6}
                         className="px-5 sm:px-6 py-12 text-center"
                       >
                         <div className="flex flex-col items-center gap-2">
@@ -879,7 +1133,7 @@ export default function DataManagement() {
                           <p className="text-sm text-muted-foreground">
                             {records.length === 0
                               ? "Import a ZIP archive from File Uploads to populate student records."
-                              : "Try selecting a different faculty or intake readiness status."}
+                              : "Try a different search term, faculty, or intake readiness status."}
                           </p>
                           {hasActiveFilters && (
                             <Button
@@ -896,7 +1150,7 @@ export default function DataManagement() {
                       </TableCell>
                     </TableRow>
                   ) : (
-                    filteredRecords.map((record) => {
+                    paginatedRecords.map((record) => {
                       const statusStyle =
                         READINESS_BADGE_STYLES[record.intakeReadiness]
                       const isMutating = mutatingId === record.id
@@ -912,6 +1166,38 @@ export default function DataManagement() {
                                 {record.matricNumber}
                               </span>
                             </div>
+                          </TableCell>
+                          <TableCell className="px-4 py-3.5 max-w-[260px]">
+                            {record.phoneticSpelling ? (
+                              <div className="flex flex-col gap-0.5">
+                                <span className="text-sm text-foreground/90 break-words">
+                                  {splitPhoneticSegments(
+                                    record.phoneticSpelling
+                                  ).map((seg, idx) =>
+                                    seg.stressed ? (
+                                      <strong
+                                        key={idx}
+                                        className="font-semibold text-[#663DA6] dark:text-purple-300"
+                                      >
+                                        {seg.text}
+                                      </strong>
+                                    ) : (
+                                      <span key={idx}>{seg.text}</span>
+                                    )
+                                  )}
+                                </span>
+                                {record.phoneticOptions.length > 1 && (
+                                  <span className="text-[11px] text-muted-foreground">
+                                    {record.phoneticOptions.length} options
+                                    saved
+                                  </span>
+                                )}
+                              </div>
+                            ) : (
+                              <span className="text-xs italic text-muted-foreground">
+                                Not generated
+                              </span>
+                            )}
                           </TableCell>
                           <TableCell className="px-4 py-3.5 text-sm text-foreground/90">
                             {record.faculty}
@@ -1045,6 +1331,127 @@ export default function DataManagement() {
                   )}
                 </TableBody>
               </Table>
+
+              {!isPending && filteredRecords.length > STUDENTS_PER_PAGE && (
+                <div className="flex flex-col sm:flex-row items-center justify-between gap-3 border-t border-border px-5 sm:px-6 py-3.5 bg-card">
+                  <p className="text-xs text-muted-foreground tabular-nums">
+                    Showing{" "}
+                    <span className="font-semibold text-foreground">
+                      {rangeStart}–{rangeEnd}
+                    </span>{" "}
+                    of{" "}
+                    <span className="font-semibold text-foreground">
+                      {filteredRecords.length}
+                    </span>{" "}
+                    students
+                  </p>
+
+                  <div className="flex items-center gap-1.5">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="icon-sm"
+                      disabled={safePage <= 1}
+                      onClick={() => setCurrentPage(1)}
+                      aria-label="Go to first page"
+                      className="hidden sm:inline-flex h-8 w-8 cursor-pointer disabled:cursor-not-allowed"
+                    >
+                      <HugeiconsIcon
+                        icon={ArrowLeftDoubleIcon}
+                        size={14}
+                        strokeWidth={2}
+                      />
+                    </Button>
+
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={safePage <= 1}
+                      onClick={() =>
+                        setCurrentPage((prev) => Math.max(1, prev - 1))
+                      }
+                      aria-label="Go to previous page"
+                      className="h-8 gap-1 px-2.5 text-xs font-medium cursor-pointer disabled:cursor-not-allowed"
+                    >
+                      <HugeiconsIcon
+                        icon={ArrowLeft01Icon}
+                        size={14}
+                        strokeWidth={2}
+                      />
+                      <span className="hidden sm:inline">Previous</span>
+                    </Button>
+
+                    <div className="hidden md:flex items-center gap-1">
+                      {pageNumbers.map((page, index) =>
+                        page === "ellipsis" ? (
+                          <span
+                            key={`ellipsis-${index}`}
+                            className="px-1.5 text-xs text-muted-foreground select-none"
+                          >
+                            …
+                          </span>
+                        ) : (
+                          <Button
+                            key={page}
+                            type="button"
+                            variant={page === safePage ? "default" : "outline"}
+                            size="sm"
+                            onClick={() => setCurrentPage(page)}
+                            aria-current={page === safePage ? "page" : undefined}
+                            className={cn(
+                              "h-8 min-w-8 px-2 text-xs font-medium tabular-nums cursor-pointer",
+                              page === safePage &&
+                                "bg-[#663DA6] text-white hover:bg-[#55318c]"
+                            )}
+                          >
+                            {page}
+                          </Button>
+                        )
+                      )}
+                    </div>
+
+                    <span className="md:hidden px-2 text-xs font-medium text-muted-foreground tabular-nums">
+                      Page {safePage} of {totalPages}
+                    </span>
+
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={safePage >= totalPages}
+                      onClick={() =>
+                        setCurrentPage((prev) => Math.min(totalPages, prev + 1))
+                      }
+                      aria-label="Go to next page"
+                      className="h-8 gap-1 px-2.5 text-xs font-medium cursor-pointer disabled:cursor-not-allowed"
+                    >
+                      <span className="hidden sm:inline">Next</span>
+                      <HugeiconsIcon
+                        icon={ArrowRight01Icon}
+                        size={14}
+                        strokeWidth={2}
+                      />
+                    </Button>
+
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="icon-sm"
+                      disabled={safePage >= totalPages}
+                      onClick={() => setCurrentPage(totalPages)}
+                      aria-label="Go to last page"
+                      className="hidden sm:inline-flex h-8 w-8 cursor-pointer disabled:cursor-not-allowed"
+                    >
+                      <HugeiconsIcon
+                        icon={ArrowRightDoubleIcon}
+                        size={14}
+                        strokeWidth={2}
+                      />
+                    </Button>
+                  </div>
+                </div>
+              )}
             </div>
           </div>
         </main>
@@ -1135,28 +1542,6 @@ export default function DataManagement() {
 
                   <div className="flex flex-col gap-1.5">
                     <Label
-                      htmlFor="edit-programme"
-                      className="text-xs font-medium text-muted-foreground"
-                    >
-                      Programme
-                    </Label>
-                    <Input
-                      id="edit-programme"
-                      type="text"
-                      value={editForm.programme}
-                      onChange={(e) =>
-                        setEditForm((prev) => ({
-                          ...prev,
-                          programme: e.target.value,
-                        }))
-                      }
-                      placeholder="Programme of study"
-                      className="h-9 bg-background px-3 text-sm"
-                    />
-                  </div>
-
-                  <div className="flex flex-col gap-1.5">
-                    <Label
                       htmlFor="edit-faculty"
                       className="text-xs font-medium text-muted-foreground"
                     >
@@ -1164,12 +1549,26 @@ export default function DataManagement() {
                     </Label>
                     <Select
                       value={editForm.faculty}
-                      onValueChange={(value) =>
-                        setEditForm((prev) => ({
-                          ...prev,
-                          faculty: value ?? "",
-                        }))
-                      }
+                      onValueChange={(value) => {
+                        const nextFaculty = value ?? ""
+                        setEditForm((prev) => {
+                          const currentProgrammeFaculty = prev.programme
+                            ? getFacultyForProgramme(prev.programme)
+                            : undefined
+                          const shouldClearProgramme =
+                            Boolean(prev.programme) &&
+                            isOfficialUmtFaculty(nextFaculty) &&
+                            currentProgrammeFaculty !== undefined &&
+                            currentProgrammeFaculty !== nextFaculty
+                          return {
+                            ...prev,
+                            faculty: nextFaculty,
+                            programme: shouldClearProgramme
+                              ? ""
+                              : prev.programme,
+                          }
+                        })
+                      }}
                       items={editFacultyItems}
                     >
                       <SelectTrigger
@@ -1188,12 +1587,70 @@ export default function DataManagement() {
                             <SelectItem
                               key={item.value}
                               value={item.value}
-                              className="py-1.5 text-sm"
+                              className="py-1.5 pr-8 text-sm **:whitespace-normal"
                             >
                               {item.label}
                             </SelectItem>
                           ))}
                         </SelectGroup>
+                      </SelectContent>
+                    </Select>
+                  </div>
+
+                  <div className="flex flex-col gap-1.5">
+                    <Label
+                      htmlFor="edit-programme"
+                      className="text-xs font-medium text-muted-foreground"
+                    >
+                      Programme
+                    </Label>
+                    <Select
+                      value={editForm.programme}
+                      onValueChange={(value) => {
+                        const nextProgramme = value ?? ""
+                        const matchedFaculty =
+                          getFacultyForProgramme(nextProgramme)
+                        setEditForm((prev) => ({
+                          ...prev,
+                          programme: nextProgramme,
+                          faculty:
+                            !prev.faculty && matchedFaculty
+                              ? matchedFaculty
+                              : prev.faculty,
+                        }))
+                      }}
+                      items={editProgrammeItems}
+                    >
+                      <SelectTrigger
+                        id="edit-programme"
+                        className="data-[size=default]:h-9 w-full bg-background px-3 text-sm **:data-[slot=select-value]:block **:data-[slot=select-value]:truncate"
+                      >
+                        <SelectValue placeholder="Select programme (Diploma, Bachelor's, Master's, PhD)" />
+                      </SelectTrigger>
+                      <SelectContent
+                        align="start"
+                        alignItemWithTrigger={false}
+                        className="w-auto min-w-(--anchor-width) max-w-[calc(100vw-3rem)] sm:max-w-[26rem] max-h-80"
+                      >
+                        {editProgrammeGroups.map((group, groupIndex) => (
+                          <Fragment key={group.label}>
+                            {groupIndex > 0 && <SelectSeparator />}
+                            <SelectGroup>
+                              <SelectLabel className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                                {group.label}
+                              </SelectLabel>
+                              {group.items.map((item) => (
+                                <SelectItem
+                                  key={item.value}
+                                  value={item.value}
+                                  className="py-1.5 pr-8 text-sm leading-snug **:whitespace-normal"
+                                >
+                                  {item.label}
+                                </SelectItem>
+                              ))}
+                            </SelectGroup>
+                          </Fragment>
+                        ))}
                       </SelectContent>
                     </Select>
                   </div>
@@ -1239,6 +1696,112 @@ export default function DataManagement() {
                         </SelectGroup>
                       </SelectContent>
                     </Select>
+                  </div>
+
+                  <div className="flex flex-col gap-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <Label
+                        htmlFor="edit-phonetic-spelling"
+                        className="text-xs font-medium text-muted-foreground"
+                      >
+                        Phonetic Spelling
+                      </Label>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        disabled={
+                          isGeneratingPhonetic || !editForm.studentName.trim()
+                        }
+                        onClick={() => void handleAutoGeneratePhonetic()}
+                        className="h-6 gap-1 px-2 text-xs text-[#663DA6] hover:text-[#55318c] hover:bg-[#663DA6]/10 cursor-pointer"
+                      >
+                        <HugeiconsIcon
+                          icon={SparklesIcon}
+                          size={12}
+                          strokeWidth={2}
+                        />
+                        {isGeneratingPhonetic
+                          ? "Generating 3..."
+                          : "Generate 3 Options"}
+                      </Button>
+                    </div>
+                    <Input
+                      id="edit-phonetic-spelling"
+                      type="text"
+                      value={editForm.phoneticSpelling}
+                      onChange={(e) =>
+                        setEditForm((prev) => ({
+                          ...prev,
+                          phoneticSpelling: e.target.value,
+                        }))
+                      }
+                      placeholder="e.g. NOO-rool AYN BIN-tee moh-HAM-mad"
+                      className="h-9 bg-background px-3 text-sm"
+                    />
+                    {editForm.phoneticOptions.length > 0 && (
+                      <div className="flex flex-col gap-1.5 pt-1">
+                        <span className="text-[11px] font-medium text-muted-foreground">
+                          Select one of the {editForm.phoneticOptions.length}{" "}
+                          generated options:
+                        </span>
+                        {editForm.phoneticOptions.map((option, idx) => {
+                          const isSelected =
+                            editForm.phoneticSpelling.trim() === option
+                          return (
+                            <button
+                              key={`${idx}-${option}`}
+                              type="button"
+                              onClick={() =>
+                                setEditForm((prev) => ({
+                                  ...prev,
+                                  phoneticSpelling: option,
+                                }))
+                              }
+                              className={cn(
+                                "w-full text-left rounded-md border px-2.5 py-1.5 text-xs transition-colors flex items-center justify-between gap-2 cursor-pointer",
+                                isSelected
+                                  ? "border-[#663DA6] bg-[#663DA6]/10"
+                                  : "border-border bg-background hover:border-[#663DA6]/50 hover:bg-muted/40"
+                              )}
+                            >
+                              <span className="flex items-center gap-2 min-w-0">
+                                <span
+                                  className={cn(
+                                    "inline-flex size-4 shrink-0 items-center justify-center rounded-full text-[10px] font-semibold",
+                                    isSelected
+                                      ? "bg-[#663DA6] text-white"
+                                      : "bg-muted text-muted-foreground"
+                                  )}
+                                >
+                                  {idx + 1}
+                                </span>
+                                <span className="text-foreground/90 break-words">
+                                  {splitPhoneticSegments(option).map(
+                                    (seg, sIdx) =>
+                                      seg.stressed ? (
+                                        <strong
+                                          key={sIdx}
+                                          className="font-semibold text-[#663DA6] dark:text-purple-300"
+                                        >
+                                          {seg.text}
+                                        </strong>
+                                      ) : (
+                                        <span key={sIdx}>{seg.text}</span>
+                                      )
+                                  )}
+                                </span>
+                              </span>
+                              {isSelected && (
+                                <span className="shrink-0 text-[10px] font-semibold text-[#663DA6]">
+                                  Selected
+                                </span>
+                              )}
+                            </button>
+                          )
+                        })}
+                      </div>
+                    )}
                   </div>
 
                   {isAddOpen && (

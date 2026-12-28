@@ -15,6 +15,9 @@ RUN pip3 install --no-cache-dir -r requirements.txt
 # Copy source code
 COPY . .
 
+# Default to pre-ceremony mode; override with -e APP_MODE=live for the ceremony
+ENV APP_MODE=pre_ceremony
+
 # Expose FastAPI port
 EXPOSE 8000
 

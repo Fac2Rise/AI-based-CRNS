@@ -1,5 +1,6 @@
 package com.aiBased.convo_host.controller;
 
+import com.aiBased.convo_host.dto.ActiveEmbeddingProjection;
 import com.aiBased.convo_host.dto.StudentIntakeResponse;
 import com.aiBased.convo_host.dto.UpdateReadinessRequest;
 import com.aiBased.convo_host.dto.UpdateStudentRequest;
@@ -7,6 +8,7 @@ import com.aiBased.convo_host.model.Student;
 import com.aiBased.convo_host.model.StudentEmbeddingDTO;
 import com.aiBased.convo_host.repository.StudentRepository;
 import com.aiBased.convo_host.service.StudentManagementService;
+import com.aiBased.convo_host.util.VectorConverter;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -21,6 +23,8 @@ import java.util.Map;
 @RestController
 @RequestMapping("/api/students")
 public class StudentController {
+
+    private static final VectorConverter VECTOR_CONVERTER = new VectorConverter();
 
     private final StudentRepository studentRepository;
     private final StudentManagementService studentManagementService;
@@ -58,6 +62,7 @@ public class StudentController {
             @RequestParam(value = "programme", required = false) String programme,
             @RequestParam(value = "faculty", required = false) String faculty,
             @RequestParam(value = "intakeReadiness", required = false) String intakeReadiness,
+            @RequestParam(value = "phoneticSpelling", required = false) String phoneticSpelling,
             @RequestPart(value = "file", required = false) MultipartFile file
     ) throws IOException {
         UpdateStudentRequest request = new UpdateStudentRequest(
@@ -65,7 +70,8 @@ public class StudentController {
                 matricNumber,
                 programme,
                 faculty,
-                intakeReadiness
+                intakeReadiness,
+                phoneticSpelling
         );
 
         String photoFilename = null;
@@ -123,12 +129,12 @@ public class StudentController {
      */
     @GetMapping("/active-embeddings")
     public ResponseEntity<List<StudentEmbeddingDTO>> getActiveEmbeddings() {
-        List<Student> students = studentRepository.findStudentsWithEmbeddings();
+        List<ActiveEmbeddingProjection> students = studentRepository.findStudentsWithEmbeddings();
 
         List<StudentEmbeddingDTO> response = students.stream()
                 .map(student -> new StudentEmbeddingDTO(
-                        student.getLegalName(),
-                        student.getFaceEmbedding()
+                        student.getStudentName(),
+                        VECTOR_CONVERTER.convertToEntityAttribute(student.getEmbedding())
                 ))
                 .toList();
 

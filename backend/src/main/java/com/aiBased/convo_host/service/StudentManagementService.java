@@ -109,6 +109,12 @@ public class StudentManagementService {
         student.setLegalName(studentName);
         student.setDegree(trimToNull(request.programme()));
         student.setFaculty(trimToNull(request.faculty()));
+        if (request.phoneticSpelling() != null) {
+            student.setPhoneticSpelling(trimToNull(request.phoneticSpelling()));
+        }
+        if (request.phoneticOptions() != null) {
+            student.setPhoneticOptions(StudentIntakeResponse.serializePhoneticOptions(request.phoneticOptions()));
+        }
 
         if (hasPhoto) {
             String refPhotoPath = photoStorageService.saveStudentPhoto(matricNumber, photoFilename, photoBytes);
@@ -188,8 +194,18 @@ public class StudentManagementService {
         student.setStudentId(matricNumber);
         student.setDegree(trimToNull(request.programme()));
         student.setFaculty(trimToNull(request.faculty()));
+        if (request.phoneticSpelling() != null) {
+            student.setPhoneticSpelling(trimToNull(request.phoneticSpelling()));
+        }
+        if (request.phoneticOptions() != null) {
+            student.setPhoneticOptions(StudentIntakeResponse.serializePhoneticOptions(request.phoneticOptions()));
+        }
         if (intakeReadiness != null) {
             student.setIntakeReadiness(intakeReadiness);
+        } else if (!Student.READINESS_READY.equals(student.getIntakeReadiness())) {
+            student.setIntakeReadiness(
+                    Student.deriveIntakeReadiness(student.hasReferencePhotos(), student.hasPronunciation())
+            );
         }
 
         Student saved = studentRepository.save(student);
@@ -202,6 +218,33 @@ public class StudentManagementService {
             throw new StudentNotFoundException("Student not found.");
         }
         studentRepository.deleteById(id);
+    }
+
+    @Transactional
+    public StudentIntakeResponse updatePhoneticSpelling(Long id, String phoneticSpelling) {
+        return updatePhoneticSpelling(id, phoneticSpelling, null);
+    }
+
+    @Transactional
+    public StudentIntakeResponse updatePhoneticSpelling(
+            Long id,
+            String phoneticSpelling,
+            List<String> phoneticOptions) {
+        Student student = studentRepository.findById(id)
+                .orElseThrow(() -> new StudentNotFoundException("Student not found."));
+
+        student.setPhoneticSpelling(trimToNull(phoneticSpelling));
+        if (phoneticOptions != null) {
+            student.setPhoneticOptions(StudentIntakeResponse.serializePhoneticOptions(phoneticOptions));
+        }
+        if (!Student.READINESS_READY.equals(student.getIntakeReadiness())) {
+            student.setIntakeReadiness(
+                    Student.deriveIntakeReadiness(student.hasReferencePhotos(), student.hasPronunciation())
+            );
+        }
+
+        Student saved = studentRepository.save(student);
+        return StudentIntakeResponse.fromEntity(saved);
     }
 
     private static String trimToNull(String value) {

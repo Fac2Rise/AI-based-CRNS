@@ -10,4 +10,6 @@ public interface StudentIntakeProjection {
     Object getLastUpload();
     Boolean getHasReferencePhotos();
     Boolean getHasPronunciation();
+    String getPhoneticSpelling();
+    String getPhoneticOptions();
 }

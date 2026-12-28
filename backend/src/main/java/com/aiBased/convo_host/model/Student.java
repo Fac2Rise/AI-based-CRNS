@@ -47,6 +47,9 @@ public class Student extends User {
     @Column(name = "phonetic_spelling")
     private String phoneticSpelling;
 
+    @Column(name = "phonetic_options", columnDefinition = "TEXT")
+    private String phoneticOptions;
+
     private String degree;
 
     @Column(name = "walking_order", unique = true)

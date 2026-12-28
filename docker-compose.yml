@@ -21,6 +21,25 @@ services:
     ports:
       - "6379:6379"
 
+  # 2b. Ollama Local LLM (Phonetic Spelling Generation)
+  ollama:
+    image: ollama/ollama:latest
+    container_name: convocation-ollama
+    restart: unless-stopped
+    ports:
+      - "11434:11434"
+    environment:
+      - OLLAMA_KEEP_ALIVE=30m
+    volumes:
+      - ollama_data:/root/.ollama
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+
   # 3. Spring Boot Backend (Master Orchestrator)
   backend:
     build: 
@@ -31,6 +50,7 @@ services:
     depends_on:
       - postgres
       - redis
+      - ollama
     volumes:
       - ./storage:/storage
     environment:
@@ -41,6 +61,8 @@ services:
       - SPRING_REDIS_PORT=6379
       - VISION_SERVICE_URL=http://vision-worker:8000
       - APP_STORAGE_DIR=/storage
+      - OLLAMA_BASE_URL=http://ollama:11434
+      - OLLAMA_MODEL=qwen2.5:7b
 
   # 4. Python Vision Worker (Data Plane / FastAPI)
   vision-worker:
@@ -58,6 +80,7 @@ services:
       - REDIS_HOST=redis
       - REDIS_PORT=6379
       - BACKEND_URL=http://backend:8080
+      - ELEVENLABS_API_KEY=${ELEVENLABS_API_KEY:-}
     deploy:
       resources:
         reservations:
@@ -83,3 +106,4 @@ services:
 
 volumes:
   postgres_data:
+  ollama_data:

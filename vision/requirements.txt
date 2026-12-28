@@ -1,11 +1,15 @@
 fastapi
+python-multipart
 uvicorn
 opencv-python-headless
 insightface
 onnxruntime-gpu
-redis
+redis>=5.0.0
 numpy
 requests
 booktype
 urllib3
 torch
+elevenlabs
+python-dotenv
+

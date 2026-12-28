@@ -65,6 +65,8 @@ class StudentManagementServiceTest {
             @Override public Object getLastUpload() { return lastUpload; }
             @Override public Boolean getHasReferencePhotos() { return hasReferencePhotos; }
             @Override public Boolean getHasPronunciation() { return hasPronunciation; }
+            @Override public String getPhoneticSpelling() { return Boolean.TRUE.equals(hasPronunciation) ? "noo-ROOL AY-nah" : null; }
+            @Override public String getPhoneticOptions() { return null; }
         };
     }
 

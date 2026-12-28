@@ -1,5 +1,6 @@
 package com.aiBased.convo_host.controller;
 
+import com.aiBased.convo_host.dto.ActiveEmbeddingProjection;
 import com.aiBased.convo_host.dto.StudentIntakeResponse;
 import com.aiBased.convo_host.dto.UpdateStudentRequest;
 import com.aiBased.convo_host.model.Student;
@@ -246,6 +247,29 @@ class StudentControllerTest {
                 .andExpect(status().isNoContent());
 
         verify(studentManagementService).deleteStudent(1L);
+    }
+
+    @Test
+    void getActiveEmbeddings_returnsProjectedStudentVectors() throws Exception {
+        ActiveEmbeddingProjection projection = new ActiveEmbeddingProjection() {
+            @Override
+            public String getStudentName() {
+                return "Nurul Aina binti Mohd Razak";
+            }
+
+            @Override
+            public String getEmbedding() {
+                return "[0.25, -0.5, 0.75]";
+            }
+        };
+        when(studentRepository.findStudentsWithEmbeddings()).thenReturn(List.of(projection));
+
+        mockMvc.perform(get("/api/students/active-embeddings"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].studentName").value("Nurul Aina binti Mohd Razak"))
+                .andExpect(jsonPath("$[0].embedding[0]").value(0.25))
+                .andExpect(jsonPath("$[0].embedding[1]").value(-0.5))
+                .andExpect(jsonPath("$[0].embedding[2]").value(0.75));
     }
 
     @Test

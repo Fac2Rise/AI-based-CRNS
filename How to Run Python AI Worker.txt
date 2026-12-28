@@ -1,0 +1,37 @@
+How to Run                                                                                                                                     
+                                                                                                                                                 
+  Pre-ceremony mode (embedding extraction only — no camera, no Redis, no startup sync):                                                          
+                                                                                                                                                 
+    $env:APP_MODE = "pre_ceremony"                                                                                                               
+    .\.venv\Scripts\uvicorn.exe main:app --host 0.0.0.0 --port 8000                                                                              
+                                                                                                                                                 
+  Endpoints: POST /api/students/extract-embedding, GET /health                                                                                   
+                                                                                                                                                 
+  Live convocation mode (fetches active embeddings from Spring Boot, starts Redis pub/sub, camera reader, inference worker, and /video_feed):    
+                                                                                                                                                 
+    $env:APP_MODE = "live"                                                                                                                       
+    $env:BACKEND_URL = "http://localhost:8080"                                                                                                   
+    $env:REDIS_HOST = "localhost"                                                                                                                
+    $env:RTSP_URL = "0"   # or "rtsp://user:pass@ip:554/stream"                                                                                  
+    .\.venv\Scripts\uvicorn.exe main:app --host 0.0.0.0 --port 8000                                                                              
+                                                                                                                                                 
+  Endpoints: GET /video_feed, POST /api/students/extract-embedding, GET /health                                                                  
+                                                                                                                                                 
+  (If you want live mode to strictly exclude /api/students/extract-embedding, move fastapi_app.include_router(embeddings.router) into an if      
+  APP_MODE == "pre_ceremony": block in main.py:40-42.)                                                                                           
+                                                                                                                                                 
+  Docker:                                                                                                                                        
+                                                                                                                                                 
+    docker run -p 8000:8000 -e APP_MODE=pre_ceremony <image>                                                                                     
+    docker run -p 8000:8000 -e APP_MODE=live -e BACKEND_URL=http://backend:8080 -e REDIS_HOST=redis <image>                                      
+                                                                                                                                                 
+  Local .venv Dependencies to Update                                                                                                             
+                                                                                                                                                 
+  While verifying inside your local .venv, two pre-existing environment issues showed up:                                                        
+                                                                                                                                                 
+  1. python-multipart is not installed in .venv (required by FastAPI for UploadFile = File(...)).                                                
+  2. The redis package currently installed in .venv is an outdated Python 2 version (except socket.error, e: syntax error on import).            
+                                                                                                                                                 
+  I updated requirements.txt for both; run this in your .venv before starting locally:                                                           
+                                                                                                                                                 
+    .\.venv\Scripts\pip.exe install python-multipart "redis>=5.0.0" --upgrade  

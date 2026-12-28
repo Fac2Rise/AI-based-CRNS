@@ -7,6 +7,7 @@ import {
   useState,
   type ReactNode,
 } from "react"
+import { queryClient } from "@/lib/query-client"
 
 export type UserRole = "ADMIN" | "STAFF" | "STUDENT"
 
@@ -207,6 +208,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const logout = useCallback(() => {
     clearAuthStorage()
+    queryClient.clear()
     setAuth(EMPTY_AUTH_USER)
   }, [])
 
@@ -218,11 +220,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           event.key as (typeof AUTH_STORAGE_KEYS)[keyof typeof AUTH_STORAGE_KEYS]
         )
       ) {
-        setAuth(readAuthFromStorage())
+        const nextAuth = readAuthFromStorage()
+        if (!nextAuth.token) {
+          queryClient.clear()
+        }
+        setAuth(nextAuth)
       }
     }
 
     const handleAuthCleared = () => {
+      queryClient.clear()
       setAuth(EMPTY_AUTH_USER)
     }
 
@@ -265,6 +272,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const login = useCallback((payload: LoginPayload): UserRole | null => {
     clearAuthStorage()
+    queryClient.clear()
 
     if (!isTokenValid(payload.token)) {
       setAuth(EMPTY_AUTH_USER)

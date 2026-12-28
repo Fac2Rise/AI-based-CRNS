@@ -9,6 +9,7 @@ import {
   Database01Icon,
   AddMaleIcon,
   Calendar01Icon,
+  FileAudioIcon,
 } from "@hugeicons/core-free-icons"
 
 import umtLogo from "@/assets/Logo_UMT.svg"
@@ -75,6 +76,12 @@ const NAV_ITEMS: SidebarNavItem[] = [
     title: "Data Management",
     url: "/dataManagement",
     icon: <HugeiconsIcon icon={Database01Icon} strokeWidth={2} />,
+    roles: ["ADMIN"],
+  },
+  {
+    title: "Batch Generation",
+    url: "/batchGeneration",
+    icon: <HugeiconsIcon icon={FileAudioIcon} strokeWidth={2} />,
     roles: ["ADMIN"],
   },
   {
