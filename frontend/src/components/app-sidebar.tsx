@@ -1,4 +1,5 @@
 import * as React from "react"
+import { cn } from "cn"
 import { HugeiconsIcon } from "@hugeicons/react"
 import {
   DashboardSquare01Icon,
@@ -34,7 +35,7 @@ export function UMTIcon({
     <img
       src={umtLogo}
       alt="UMT Logo"
-      className={className}
+      className={cn("shrink-0 object-contain", className)}
       {...props}
     />
   )
@@ -132,12 +133,12 @@ export function AppSidebar({ ...props }: React.ComponentProps<typeof Sidebar>) {
         <SidebarMenu>
           <SidebarMenuItem>
             <SidebarMenuButton
-              className="data-[slot=sidebar-menu-button]:p-1.5! hover:bg-transparent! active:bg-transparent! hover:text-inherit! active:text-inherit! focus-visible:ring-0! cursor-default"
+              className="h-auto! rounded-xl bg-white! px-2.5! py-2! text-sidebar! shadow-xs hover:bg-white! active:bg-white! hover:text-sidebar! active:text-sidebar! focus-visible:ring-0! cursor-default"
               render={<div />}
             >
-              <div className="flex items-center gap-2">
-                <UMTIcon className="h-8 w-10" />
-                <span className="text-base font-semibold">
+              <div className="flex items-center gap-2.5">
+                <UMTIcon className="h-9 w-12" />
+                <span className="text-sm font-semibold leading-tight text-sidebar">
                   Universiti Malaysia Terengganu
                 </span>
               </div>

@@ -14,4 +14,5 @@ export const queryClient = new QueryClient({
 export const queryKeys = {
   students: ["students"] as const,
   studentFiles: ["student-files"] as const,
+  ceremonies: ["ceremonies"] as const,
 } as const

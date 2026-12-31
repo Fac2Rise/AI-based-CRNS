@@ -15,7 +15,7 @@ public interface CeremonyRepository extends JpaRepository<Ceremony, Long> {
     @Query("""
             SELECT COUNT(c) > 0                                                                                                                     \s
                         FROM Ceremony c                                                                                                                         \s
-                        WHERE c.status = :status AND c.startTime < :windowEnd AND c.endTime < :windowStart AND (:excludeId IS NULL OR c.id <> :excludeId)
+                        WHERE c.status = :status AND c.startTime < :windowEnd AND c.endTime > :windowStart AND (:excludeId IS NULL OR c.id <> :excludeId)
             """)
     boolean existsConflictingSession(
             @Param("status") CeremonyStatus status,
@@ -23,4 +23,6 @@ public interface CeremonyRepository extends JpaRepository<Ceremony, Long> {
             @Param("windowEnd") LocalDateTime windowEnd,
             @Param("excludeId") Long excludeId
     );
+
+    boolean existsByCeremonyNameIgnoreCase (String ceremonyName);
 }
